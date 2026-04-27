@@ -1,0 +1,7 @@
+.terraform/
+terraform.tfstate
+*.tfstate
+*.tfstate.*
+terraform/backend.hcl
+*.tfvars
+*.tfvars.json

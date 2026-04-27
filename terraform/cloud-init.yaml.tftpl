@@ -1,0 +1,79 @@
+#cloud-config
+package_update: true
+package_upgrade: true
+packages:
+  - nginx
+  - certbot
+  - python3-certbot-nginx
+
+write_files:
+  - path: /var/www/onepager/index.html
+    owner: www-data:www-data
+    permissions: "0644"
+    encoding: b64
+    content: ${site_html_b64}
+  - path: /etc/nginx/conf.d/onepager-gzip.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      gzip_vary on;
+      gzip_static on;
+      gzip_min_length 256;
+      gzip_comp_level 6;
+      gzip_types text/css text/plain application/javascript application/json image/svg+xml;
+  - path: /etc/nginx/sites-available/onepager.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      server {
+          listen 80 default_server;
+          listen [::]:80 default_server;
+          server_name ${domain_name};
+
+          root /var/www/onepager;
+          index index.html;
+
+          add_header X-Content-Type-Options "nosniff" always;
+          add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+          add_header Strict-Transport-Security "max-age=31536000" always;
+
+          location / {
+              try_files $uri $uri/ =404;
+          }
+
+          location = /index.html {
+              add_header Cache-Control "public, max-age=3600" always;
+              add_header Strict-Transport-Security "max-age=31536000" always;
+              add_header X-Content-Type-Options "nosniff" always;
+              add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+          }
+      }
+
+runcmd:
+  - mkdir -p /var/www/onepager
+  - gzip -9 -kf /var/www/onepager/index.html
+  - rm -f /etc/nginx/sites-enabled/default /etc/nginx/sites-enabled/onepager
+  - ln -sf /etc/nginx/sites-available/onepager.conf /etc/nginx/sites-enabled/onepager
+  - nginx -t
+  - systemctl enable --now nginx
+  - systemctl reload nginx
+  - |
+    if [ -n "${domain_name}" ]; then
+      certbot_exit=0
+      for attempt in $(seq 1 30); do
+        resolved_ipv4="$(getent ahostsv4 "${domain_name}" | awk '{ print $1; exit }' || true)"
+        if [ "$resolved_ipv4" = "${expected_ipv4}" ]; then
+          if [ -n "${certbot_email}" ]; then
+            certbot --nginx --non-interactive --agree-tos --redirect --domain "${domain_name}" --email "${certbot_email}" && break || certbot_exit=$?
+          else
+            certbot --nginx --non-interactive --agree-tos --redirect --domain "${domain_name}" --register-unsafely-without-email && break || certbot_exit=$?
+          fi
+        else
+          certbot_exit=1
+          echo "Waiting for ${domain_name} A record: got '$resolved_ipv4', want '${expected_ipv4}'"
+        fi
+        sleep 10
+      done
+    fi
+  - nginx -t
+  - systemctl reload nginx
